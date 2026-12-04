@@ -14,7 +14,7 @@ namespace AI_AOI.Database
         {
             try
             {
-                string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string connStr = SoftwareSettingsManager.RepairAIConnectionString;
                 using (var db = new HOLLYAOIREPAIRAIDataContext(connStr))
                 {
                     if (!db.Inspections.Any())
@@ -44,7 +44,7 @@ namespace AI_AOI.Database
         {
             try
             {
-                string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string connStr = SoftwareSettingsManager.RepairAIConnectionString;
                 using (var db = new HOLLYAOIREPAIRAIDataContext(connStr))
                 {
                     return db.Inspections
@@ -73,7 +73,7 @@ namespace AI_AOI.Database
         {
             try
             {
-                string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string connStr = SoftwareSettingsManager.RepairAIConnectionString;
                 using (var db = new HOLLYAOIREPAIRAIDataContext(connStr))
                 {
                     string line = lineName ?? string.Empty;
@@ -101,7 +101,10 @@ namespace AI_AOI.Database
                         query = query.Where(i => i.Blocks.Any(b => b.Barcodes.Any(bc => bc.CodeText != null && bc.CodeText.Contains(barcode))));
                     }
 
-                    query = query.OrderByDescending(i => i.InspectionDateTime);
+                    // Inspections are processed from the queue head, so load the oldest ones first.
+                    query = query
+                        .OrderBy(i => i.InspectionDateTime)
+                        .ThenBy(i => i.ID);
                     if (topN > 0)
                     {
                         query = query.Take(topN);
@@ -154,7 +157,7 @@ namespace AI_AOI.Database
         {
             try
             {
-                string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string connStr = SoftwareSettingsManager.RepairAIConnectionString;
                 using (var db = new HOLLYAOIREPAIRAIDataContext(connStr))
                 {
                     var inspection = db.Inspections.FirstOrDefault(i => i.ID == inspectionId);

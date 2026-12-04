@@ -25,16 +25,19 @@ namespace AI_AOI.Database
         {
             try
             {
-                string repairConn = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIRConnectionString;
-                string repairAiConn = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string repairConn = SoftwareSettingsManager.RepairConnectionString;
+                string repairAiConn = SoftwareSettingsManager.RepairAIConnectionString;
 
                 using (var repair = new Repair.HOLLYAOIREPAIRDataContext(repairConn))
-                using (var repairAi = new RepairAI.HOLLYAOIREPAIRAIDataContext(repairAiConn))
                 {
                     repair.Connection.Open();
+                    if (repair.Connection.State != System.Data.ConnectionState.Open) return false;
+                }
+
+                using (var repairAi = new RepairAI.HOLLYAOIREPAIRAIDataContext(repairAiConn))
+                {
                     repairAi.Connection.Open();
-                    return repair.Connection.State == System.Data.ConnectionState.Open
-                        && repairAi.Connection.State == System.Data.ConnectionState.Open;
+                    return repairAi.Connection.State == System.Data.ConnectionState.Open;
                 }
             }
             catch (Exception ex)
@@ -60,7 +63,7 @@ namespace AI_AOI.Database
 
             try
             {
-                string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+                string connStr = SoftwareSettingsManager.RepairAIConnectionString;
                 Dictionary<Guid, string> componentDefectTypes;
                 using (var db = new RepairAI.HOLLYAOIREPAIRAIDataContext(connStr))
                 {
@@ -116,8 +119,8 @@ namespace AI_AOI.Database
                     UpdateAlarmDefectTypes(inspectionId, confirmedDefectTypes);
                 }
 
-                string repairAiConn = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
-                string repairConn = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIRConnectionString;
+                string repairAiConn = SoftwareSettingsManager.RepairAIConnectionString;
+                string repairConn = SoftwareSettingsManager.RepairConnectionString;
 
                 using (var source = new RepairAI.HOLLYAOIREPAIRAIDataContext(repairAiConn))
                 using (var target = new Repair.HOLLYAOIREPAIRDataContext(repairConn))
@@ -193,7 +196,7 @@ namespace AI_AOI.Database
                 return;
             }
 
-            string connStr = SoftwareSettingsManager.Current.HOLLY_AOI_REPAIR_AIConnectionString;
+            string connStr = SoftwareSettingsManager.RepairAIConnectionString;
             using (var db = new RepairAI.HOLLYAOIREPAIRAIDataContext(connStr))
             {
                 var alarms = db.Alarms

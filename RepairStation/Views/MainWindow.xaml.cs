@@ -59,6 +59,7 @@ namespace AI_AOI.Views {
         bool IsBulkStatisticsCommitInProgress = false;
         volatile bool IsStatisticsRefreshInProgress = false;
         bool IsStatisticsSelectionHandlingEnabled = true;
+        bool IsInspectionCommitInProgress = false;
         bool WasStatisticsEmpty = true;
         readonly OperationView OperationScreen = new OperationView();
         readonly StatisticsView StatisticsScreen = new StatisticsView();
@@ -359,7 +360,7 @@ namespace AI_AOI.Views {
             }
         }
 
-        private void dgStatistics_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        private async void dgStatistics_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
             if (!IsStatisticsSelectionHandlingEnabled) return;
             if (IsStatisticsRightClickInProgress) return;
@@ -368,7 +369,7 @@ namespace AI_AOI.Views {
             var dataGridRow = ItemsControl.ContainerFromElement(dgStatistics, source) as DataGridRow;
             if (!(dataGridRow?.Item is InspectionStatisticRow inspection)) return;
 
-            ProcessSelectedStatisticsInspection(inspection);
+            await ProcessSelectedStatisticsInspectionAsync(inspection);
         }
 
         private void dgStatistics_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -384,21 +385,40 @@ namespace AI_AOI.Views {
             }));
         }
 
-        private void LoadStatisticsData()
+        private async Task LoadStatisticsDataAsync()
         {
             try
             {
-                StatisticsRows = Query.GetInspectionStatistics(
-                    string.Empty,
-                    null,
-                    null,
-                    tbSearchBarcode.Text?.Trim(),
-                    StatisticsLoadLimit);
+                List<InspectionStatisticRow> rows = null;
+                Exception loadError = null;
+                string barcodeKeyword = tbSearchBarcode.Text?.Trim() ?? string.Empty;
+                try
+                {
+                    rows = await Task.Run(() => Query.GetInspectionStatistics(
+                        string.Empty,
+                        null,
+                        null,
+                        barcodeKeyword,
+                        StatisticsLoadLimit));
+                }
+                catch (Exception ex)
+                {
+                    loadError = ex;
+                }
 
+                if (loadError != null)
+                {
+                    Logger.Error(loadError, "Load statistics failed.");
+                    tbStatus.Text = $"Error: {loadError.Message}";
+                    return;
+                }
+
+                StatisticsRows = rows ?? new List<InspectionStatisticRow>();
                 ApplyStatisticsClientFilter();
             }
             catch (Exception ex)
             {
+                Logger.Error(ex, "Load statistics failed.");
                 tbStatus.Text = $"Error: {ex.Message}";
             }
         }
@@ -432,7 +452,7 @@ namespace AI_AOI.Views {
             WasStatisticsEmpty = list.Count == 0;
         }
 
-        private void RemoveProcessedInspectionAndRefillWhenLow(Guid inspectionId)
+        private async Task RemoveProcessedInspectionAndRefillWhenLowAsync(Guid inspectionId)
         {
             StatisticsRows = (StatisticsRows ?? new List<InspectionStatisticRow>())
                 .Where(row => row.InspectionID != inspectionId)
@@ -441,7 +461,7 @@ namespace AI_AOI.Views {
 
             if (StatisticsRows.Count < StatisticsReloadThreshold)
             {
-                LoadStatisticsData();
+                await LoadStatisticsDataAsync();
             }
         }
 
@@ -472,9 +492,9 @@ namespace AI_AOI.Views {
             tbFpy.Text = $"FPY \t\t\t\t{fpy:0.00}%";
         }
 
-        private void btnSearch_Click(object sender, RoutedEventArgs e)
+        private async void btnSearch_Click(object sender, RoutedEventArgs e)
         {
-            LoadStatisticsData();
+            await LoadStatisticsDataAsync();
         }
 
         private void btnApplyFilter_Click(object sender, RoutedEventArgs e)
@@ -756,10 +776,10 @@ namespace AI_AOI.Views {
             MainScreenHost.Content = ResultScreen;
         }
 
-        private void ResultStatusButton_Click(object sender, RoutedEventArgs e)
+        private async void ResultStatusButton_Click(object sender, RoutedEventArgs e)
         {
             if (MainScreenHost.Content != ResultScreen) return;
-            CommitCurrentInspectionAndMoveNext();
+            await CommitCurrentInspectionAndMoveNextAsync();
         }
 
         private void PanelImageView_BulkAllOkRequested(object sender, EventArgs e)
@@ -899,7 +919,7 @@ namespace AI_AOI.Views {
                         $"Database bulk confirmation stopped after {completedCount}/{snapshot.Count}: {ex.Message}");
                 }
 
-                LoadStatisticsData();
+                await LoadStatisticsDataAsync();
 
                 int succeededCount = completedCount - failureCount;
                 int unavailableCount = snapshot.Count - completedCount;
@@ -998,7 +1018,7 @@ namespace AI_AOI.Views {
                     }
                 }
 
-                LoadStatisticsData();
+                await LoadStatisticsDataAsync();
 
                 int succeededCount = rows.Count - failures.Count;
                 tbStatus.Text =
@@ -1605,12 +1625,12 @@ namespace AI_AOI.Views {
             }
         }
 
-        private bool OpenInspection(Guid inspectionId)
+        private async Task<bool> OpenInspectionAsync(Guid inspectionId)
         {
             QueryResult queryResult;
             try
             {
-                queryResult = Query.GetInspectionDetail(inspectionId);
+                queryResult = await Task.Run(() => Query.GetInspectionDetail(inspectionId));
             }
             catch (Exception ex)
             {
@@ -1763,13 +1783,53 @@ namespace AI_AOI.Views {
             SoftwareSettingsManager.Save();
         }
 
-        private void Window_Loaded(object sender, RoutedEventArgs e)
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            LoadStatisticsData();
-            if (!TryOpenFirstPendingInspection())
+            // Never touch the database on the UI thread: an unreachable server used to
+            // freeze the window ("Not responding") until the OS killed the app.
+            tbStatus.Text = "Result: CONNECTING";
+            dgStatistics.IsEnabled = false;
+            menuDatabase.IsEnabled = false;
+            try
             {
-                MainScreenHost.Content = StatisticsScreen;
-                StartStatisticsPolling();
+                bool connected = true;
+                string connectError = null;
+                try
+                {
+                    connected = await Task.Run(() => SQL.IsDatabaseConnected());
+                }
+                catch (Exception ex)
+                {
+                    connectError = ex.Message;
+                }
+
+                if (!connected)
+                {
+                    Logger.Warn("Database is not reachable at startup: {0}", connectError ?? "connection check returned false");
+                    tbStatus.Text = "Result: DATABASE UNAVAILABLE";
+                    dgStatistics.IsEnabled = true;
+                    menuDatabase.IsEnabled = true;
+                    MainScreenHost.Content = StatisticsScreen;
+                    UILib.ShowWarning(
+                        "Cannot reach the database right now.\n\n" +
+                        "Check the network / VPN connection to the SQL server, then use " +
+                        "View > Statistics (or restart) to retry.");
+                    StartStatisticsPolling();
+                    return;
+                }
+
+                await LoadStatisticsDataAsync();
+
+                if (!await TryOpenFirstPendingInspectionAsync())
+                {
+                    MainScreenHost.Content = StatisticsScreen;
+                    StartStatisticsPolling();
+                }
+            }
+            finally
+            {
+                dgStatistics.IsEnabled = true;
+                menuDatabase.IsEnabled = true;
             }
         }
 
@@ -1800,10 +1860,10 @@ namespace AI_AOI.Views {
             }
         }
 
-        private void menuStatisticsView_Click(object sender, RoutedEventArgs e)
+        private async void menuStatisticsView_Click(object sender, RoutedEventArgs e)
         {
             MainScreenHost.Content = StatisticsScreen;
-            LoadStatisticsData();
+            await LoadStatisticsDataAsync();
             StartStatisticsPolling();
         }
 
@@ -1895,7 +1955,7 @@ namespace AI_AOI.Views {
             return source;
         }
 
-        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             if (MainScreenHost.Content == ResultScreen)
             {
@@ -1915,8 +1975,8 @@ namespace AI_AOI.Views {
 
                 if (e.Key == Key.Enter)
                 {
-                    CommitCurrentInspectionAndMoveNext();
                     e.Handled = true;
+                    await CommitCurrentInspectionAndMoveNextAsync();
                     return;
                 }
 
@@ -1998,35 +2058,51 @@ namespace AI_AOI.Views {
             }
         }
 
-        private void CommitCurrentInspectionAndMoveNext()
+        private async Task CommitCurrentInspectionAndMoveNextAsync()
         {
             if (CurrentDisplayInfor == null) return;
+            if (IsInspectionCommitInProgress) return;
             if (CurrentConfirmResults.Any(x => !x.HasValue))
             {
                 UILib.ShowWarning("Please confirm all components before commit.");
                 return;
             }
 
-            var defectByComponent = BuildDefectMapForCurrentInspection();
-            if (!TrySaveCurrentInspectionImageLogs(out var imageLogError))
+            IsInspectionCommitInProgress = true;
+            try
             {
-                UILib.ShowError($"Save inspection image logs failed: {imageLogError}");
-                return;
-            }
+                var defectByComponent = BuildDefectMapForCurrentInspection();
+                if (!TrySaveCurrentInspectionImageLogs(out var imageLogError))
+                {
+                    UILib.ShowError($"Save inspection image logs failed: {imageLogError}");
+                    return;
+                }
 
-            if (!SQL.CommitAndMoveInspection(CurrentDisplayInfor.InspectionID, defectByComponent, out var error))
+                Guid inspectionId = CurrentDisplayInfor.InspectionID;
+                var commit = await Task.Run(() =>
+                {
+                    string err;
+                    bool ok = SQL.CommitAndMoveInspection(inspectionId, defectByComponent, out err);
+                    return Tuple.Create(ok, err);
+                });
+                if (!commit.Item1)
+                {
+                    UILib.ShowError($"Commit/move inspection failed: {commit.Item2}");
+                    return;
+                }
+
+                UpdateRepeatedComponentRuntimeCountsForCurrentInspection();
+                AccumulateSessionStatisticsForCurrentInspection();
+                await RemoveProcessedInspectionAndRefillWhenLowAsync(inspectionId);
+                if (await TryOpenFirstPendingInspectionAsync()) return;
+                MainScreenHost.Content = StatisticsScreen;
+                ResetConfirmIssueUI();
+                StartStatisticsPolling();
+            }
+            finally
             {
-                UILib.ShowError($"Commit/move inspection failed: {error}");
-                return;
+                IsInspectionCommitInProgress = false;
             }
-
-            UpdateRepeatedComponentRuntimeCountsForCurrentInspection();
-            AccumulateSessionStatisticsForCurrentInspection();
-            RemoveProcessedInspectionAndRefillWhenLow(CurrentDisplayInfor.InspectionID);
-            if (TryOpenFirstPendingInspection()) return;
-            MainScreenHost.Content = StatisticsScreen;
-            ResetConfirmIssueUI();
-            StartStatisticsPolling();
         }
 
         private void AccumulateSessionStatisticsForCurrentInspection()
@@ -2142,7 +2218,7 @@ namespace AI_AOI.Views {
                 refreshError = ex;
             }
 
-            Dispatcher.BeginInvoke(new Action(() =>
+            Dispatcher.BeginInvoke(new Action(async () =>
             {
                 try
                 {
@@ -2170,8 +2246,12 @@ namespace AI_AOI.Views {
 
                     if (wasEmptyBeforePoll)
                     {
-                        TryOpenFirstPendingInspection();
+                        await TryOpenFirstPendingInspectionAsync();
                     }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(ex, "Statistics poll handling failed.");
                 }
                 finally
                 {
@@ -2192,12 +2272,12 @@ namespace AI_AOI.Views {
             }
         }
 
-        private bool TryOpenFirstPendingInspection()
+        private async Task<bool> TryOpenFirstPendingInspectionAsync()
         {
             IsStatisticsSelectionHandlingEnabled = false;
             try
             {
-                return TryOpenFirstPendingInspectionCore(showMarkPopup: true);
+                return await TryOpenFirstPendingInspectionCoreAsync(showMarkPopup: true);
             }
             finally
             {
@@ -2205,7 +2285,7 @@ namespace AI_AOI.Views {
             }
         }
 
-        private bool TryOpenFirstPendingInspectionCore(bool showMarkPopup)
+        private async Task<bool> TryOpenFirstPendingInspectionCoreAsync(bool showMarkPopup)
         {
             int guard = 0;
             while (guard++ < 500)
@@ -2234,24 +2314,30 @@ namespace AI_AOI.Views {
                             MessageBoxImage.Warning);
                     }
 
-                    if (!SQL.MoveInspectionToRepair(row.InspectionID, out var moveError))
+                    var markMove = await Task.Run(() =>
                     {
-                        UILib.ShowError($"Move inspection failed: {moveError}");
+                        string err;
+                        bool ok = SQL.MoveInspectionToRepair(row.InspectionID, out err);
+                        return Tuple.Create(ok, err);
+                    });
+                    if (!markMove.Item1)
+                    {
+                        UILib.ShowError($"Move inspection failed: {markMove.Item2}");
                         return false;
                     }
 
-                    RemoveProcessedInspectionAndRefillWhenLow(row.InspectionID);
+                    await RemoveProcessedInspectionAndRefillWhenLowAsync(row.InspectionID);
                     continue;
                 }
 
-                return OpenInspection(row.InspectionID);
+                return await OpenInspectionAsync(row.InspectionID);
             }
 
             UILib.ShowError("Could not resolve next inspection due to unexpected loop state.");
             return false;
         }
 
-        private void ProcessSelectedStatisticsInspection(InspectionStatisticRow row)
+        private async Task ProcessSelectedStatisticsInspectionAsync(InspectionStatisticRow row)
         {
             if (row == null) return;
 
@@ -2264,18 +2350,24 @@ namespace AI_AOI.Views {
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
 
-                if (!SQL.MoveInspectionToRepair(row.InspectionID, out var moveError))
+                var markMove = await Task.Run(() =>
                 {
-                    UILib.ShowError($"Move inspection failed: {moveError}");
+                    string err;
+                    bool ok = SQL.MoveInspectionToRepair(row.InspectionID, out err);
+                    return Tuple.Create(ok, err);
+                });
+                if (!markMove.Item1)
+                {
+                    UILib.ShowError($"Move inspection failed: {markMove.Item2}");
                     return;
                 }
 
-                RemoveProcessedInspectionAndRefillWhenLow(row.InspectionID);
-                TryOpenFirstPendingInspection();
+                await RemoveProcessedInspectionAndRefillWhenLowAsync(row.InspectionID);
+                await TryOpenFirstPendingInspectionAsync();
                 return;
             }
 
-            OpenInspection(row.InspectionID);
+            await OpenInspectionAsync(row.InspectionID);
         }
 
         private void StartStatisticsPolling()

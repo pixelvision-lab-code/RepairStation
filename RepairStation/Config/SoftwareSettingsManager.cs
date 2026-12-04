@@ -1,4 +1,5 @@
 using System;
+using System.Data.Common;
 using System.IO;
 using Newtonsoft.Json;
 using NLog;
@@ -34,6 +35,7 @@ namespace AI_AOI.Config
         private static readonly Logger Logger = LogManager.GetLogger("debug");
         private static readonly object Sync = new object();
         public static readonly string[] ConfirmOkShortcutOptions = { "+", "Space", "Left Shift", "Right Shift", "Down" };
+        public const int DatabaseConnectTimeoutSeconds = 5;
         private static SoftwareSettingsData _current;
 
         public static string ConfigPath =>
@@ -55,6 +57,43 @@ namespace AI_AOI.Config
                 if (_current != null) return;
 
                 _current = LoadOrCreate();
+            }
+        }
+
+        /// <summary>
+        /// Connection strings used by the data contexts. The connect timeout is forced
+        /// low so an unreachable database fails quickly instead of blocking the caller
+        /// (and the UI thread) for the default 15-30 seconds.
+        /// </summary>
+        public static string RepairAIConnectionString =>
+            GetConnectionString(Current.HOLLY_AOI_REPAIR_AIConnectionString);
+
+        public static string RepairConnectionString =>
+            GetConnectionString(Current.HOLLY_AOI_REPAIRConnectionString);
+
+        public static string GetConnectionString(string configuredConnectionString)
+        {
+            if (string.IsNullOrWhiteSpace(configuredConnectionString))
+                return configuredConnectionString ?? string.Empty;
+
+            try
+            {
+                var builder = new DbConnectionStringBuilder
+                {
+                    ConnectionString = configuredConnectionString
+                };
+                // Different providers read different keys ("Connect Timeout" for
+                // System.Data.SqlClient, "Connection Timeout" for Devart).
+                builder.Remove("Connect Timeout");
+                builder.Remove("Connection Timeout");
+                builder["Connect Timeout"] = DatabaseConnectTimeoutSeconds;
+                builder["Connection Timeout"] = DatabaseConnectTimeoutSeconds;
+                return builder.ConnectionString;
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(ex, "Failed to apply connect timeout to connection string. Using it as configured.");
+                return configuredConnectionString;
             }
         }
 
